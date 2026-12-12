@@ -1,94 +1,31 @@
-CSSRlib - Toolkit for PPP-RTK/RTK in Python using Compact SSR
-=============
+# CSSRlib (C++20)
 
-What is CSSRlib?
-----------------
+Pure C++20 port of `cssrlib-numba` (`gtsam-gnss-frontend`), preserving the 7-layer architecture:
 
-CSSRlib is a open toolkit in Python for high accuracy GNSS positioning. It supports SSR (State-Space Representation) based positioning for PPP (Precise Point Positioning) or PPP-RTK (Realtime Kinematic), while also supporting RTK. The goal of the CSSRlib toolkit is to provide an easy-to-understand open implementation to learn PPP/PPP-RTK positioning provided by satellite-based open PPP/PPP-RTK services such as QZSS CLAS, Galileo HAS, and BeiDou 3 PPP. It also supports ground based open service by IGS. The code is based on RTKlib.
+1. `core` — GNSS constants, SSR enums, WGS84 geometry, Niell/Saastamoinen troposphere, Keplerian broadcast orbit, MLAMBDA ambiguity resolution
+2. `domain` — GNSS enums, timescales (`gtime_t`), satellite numbering, RINEX signal codes (`rSigRnx`), coordinate wrappers, `Obs`/`Eph`/`Geph`/`Seph`/`Nav`
+3. `models` — Celestial/Earth frames (`eci2ecef`, `sunmoonpos`), tides/windup/Shapiro, ANTEX PCO/PCV, Bias-SINEX, GLONASS RK4, broadcast & precise ephemeris (`satposs`)
+4. `fileio` — RINEX 3.0x/4.0x obs & nav decoders (`rnxdec`), rover/base synchronization (`sync_obs`, `sync_obs_hold`, `auto_detect_signals`)
+5. `ssr` — Zero-dependency bit reader + Compact SSR (CLAS), MADOCA-PPP, Galileo HAS (+ GF(256) CNAV RS decoder), BeiDou PPP-B2b, SouthPAN PVS
+6. `estimation` — Processing configs, `StateLayout`, quality control (`qcedit`), observation model (`zdres`, `sdres`), LAMBDA / RTKLIB AR, EKF
+7. `engine` — `gnssobs`, `rtkpos` (`prepare_double_difference_measurements`), `ppprtkpos` (`prepare_ppp_measurements`)
 
-It supports the following open format:
+## Dependencies
 
-- The observation data and ephemeris in RINEX
-- The PPP/PPP-RTK correction data in RTCM SSR, IGS SSR, Compact SSR, ...
-- The precise orbit/clock data in SP3 format.
+- C++20 compiler (`g++` or `clang++`)
+- CMake >= 3.20
+- Eigen3 >= 3.4
 
-Click this button for a quick demo in Google Colab
+## Build & Test
 
-<a target="_blank" href="https://colab.research.google.com/github/hirokawa/cssrlib/blob/main/tutorials/cssrlib.ipynb">
-  <img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab"/>
-</a>
-
-
-Prerequisites
--------------
-Additional python packages are required as prerequisites and can be installed via the following command
-
-```
-pip install -r requirements.txt
+```bash
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
 ```
 
-*NOTE*: the module `pysolid` is used for the computation of solid Earth tides. It contains a hard-coded leap second table with an expiration date, which is set to the next possible injection date of a leap second at the time of the last update. The table is frequently updated by the package maintainers. The following warning is issed when the expiration date is exceeded:
+## Example
 
-> Mild Warning -- time crossed leap second table boundaries.  Boundary edge value used instead
-
-If you encounter this warning when executing CSSRlib scripts, it can most likely be fixed by updating `pysolid` to the most recent version using
-
+```bash
+./build/rtk_dd_example data
 ```
-pip install -upgrade pysolid
-```
-
-Install
--------
-
-You can install the official version of CSSRlib using pip
-
-```
-pip install cssrlib
-```
-
-If you want to install the development version from this repository, first clone or download the sources and then run
-
-```
-pip install .
-```
-
-in the root directory, where the ``setup.cfg`` file is located.
-
-Following upstream
-------------------
-
-This branch is a layered rewrite of the flat upstream package, so it cannot
-take upstream changes by merging: `git diff -M50%` finds no renames between
-the two trees at all. [`UPSTREAM_MAP.md`](UPSTREAM_MAP.md) says where every
-upstream symbol went -- `pppos.zdres` is now
-`cssrlib.estimation.residuals.ObservationModelMixin.zdres`, and so on -- and
-which upstream modules were dropped and why.
-
-It is generated against a pinned upstream commit (`DEFAULT_UPSTREAM`
-in `ci/upstream_map.py`), and CI fails if the committed map no longer
-matches. After reviewing a new upstream state, bump the pin and rebuild:
-
-```
-python ci/upstream_map.py            # rewrite the map
-python ci/upstream_map.py --check    # what CI runs
-```
-
-Testing
--------
-
-```
-pytest src/cssrlib/test
-```
-
-Other samples with dataset are also available in a separate repository [`cssrlib-data`](https://github.com/hirokawa/cssrlib-data) including:
-
-- Galileo-HAS PPP (SIS/IDD) processing example
-- BDS-PPP processing example
-- QZSS MADOCA-PPP processing example
-- QZSS CLAS PPP-RTK processing example
-- IGS (SP3+BIAS) PPP-AR processing example
-- PPP via SouthPAN (PVS) processing example
-- JPL GDGPS (GPSHAS) processing example
-- Binary message parser for Septentrio receiver (Mosaic/PolaRX5)
-
-

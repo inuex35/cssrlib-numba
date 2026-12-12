@@ -1,6 +1,6 @@
-__pycache__/
-*.py[cod]
-*.egg-info/
-*.log
 build/
-dist/
+*.o
+*.a
+*.so
+.vscode/
+.idea/
