@@ -2,6 +2,8 @@
 
 import numpy as np
 from pathlib import Path
+from cssrlib import _cpp
+from cssrlib.domain.timescale import gtime_t
 from cssrlib.gnss import uGNSS, uTYP, rSigRnx
 from cssrlib.gnss import epoch2time
 from cssrlib.gnss import prn2sat, char2sys, sys2char
@@ -15,13 +17,16 @@ class ObsFileMixin:
     def decode_obsh(self, obsfile: str) -> int:
         """Wrapper of decode RINEX Observation header from file"""
 
-        obsfile: Path = Path(obsfile)
-        if obsfile.suffix.lower() in ['.gz', '.z']:
+        obsfile_path: Path = Path(obsfile)
+        self._cpp_dec = None
+        if obsfile_path.suffix.lower() in ['.gz', '.z']:
             import gzip
+            self._obsfile_path = None
             self.fobs = gzip.open(
-                obsfile, 'rt', encoding='utf-8', errors='ignore')
+                obsfile_path, 'rt', encoding='utf-8', errors='ignore')
         else:
-            self.fobs = open(obsfile, 'rt')
+            self._obsfile_path = str(obsfile_path)
+            self.fobs = open(obsfile_path, 'rt')
         return self._decode_obsh()
 
     def _decode_obsh(self):
@@ -87,7 +92,35 @@ class ObsFileMixin:
         return 0
 
     def decode_obs(self):
-        """ decode RINEX Observation message from file """
+        """Decode RINEX Observation message via C++20 ``cssrlib._cpp``."""
+        obsfile_path = getattr(self, '_obsfile_path', None)
+        if obsfile_path is not None:
+            cdec = getattr(self, '_cpp_dec', None)
+            if cdec is None:
+                cdec = _cpp.CppRnxDec()
+                if cdec.decode_obsh(obsfile_path) != 0:
+                    raise RuntimeError(f"CppRnxDec failed to open {obsfile_path}")
+                codes = [
+                    repr(s)
+                    for by_typ in self.sig_tab.values()
+                    for sigs in by_typ.values()
+                    for s in sigs
+                ]
+                cdec.set_signals_from_codes(codes)
+                self._cpp_dec = cdec
+            d = cdec.decode_obs()
+            obs = Obs()
+            if d is None:
+                return obs
+            obs.t = gtime_t(int(d["time"]), float(d["sec"]))
+            obs.sat = np.asarray(d["sat"], dtype=np.int32)
+            obs.P = d["P"]
+            obs.L = d["L"]
+            obs.D = d["D"]
+            obs.S = d["S"]
+            obs.lli = d["lli"]
+            obs.sig = self.sig_tab
+            return obs
 
         obs = Obs()
 
