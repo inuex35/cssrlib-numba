@@ -115,7 +115,7 @@ public:
     }
 
     static int py_to_int(const py::handle& h) {
-        return py::int_(h).cast<int>();
+        return py::int_(py::reinterpret_borrow<py::object>(h)).cast<int>();
     }
 
     void load_nav_from_py(const py::object& py_nav) {
