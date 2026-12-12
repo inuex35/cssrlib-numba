@@ -114,6 +114,10 @@ public:
         nav.cfg.excl_sat = excl_sat;
     }
 
+    static int py_to_int(const py::handle& h) {
+        return py::int_(h).cast<int>();
+    }
+
     void load_nav_from_py(const py::object& py_nav) {
         nav.data.eph.clear();
         nav.data.geph.clear();
@@ -122,13 +126,13 @@ public:
         py::list ephs = py_nav.attr("eph").cast<py::list>();
         nav.data.eph.reserve(ephs.size());
         for (auto obj : ephs) {
-            Eph e(obj.attr("sat").cast<int>());
-            e.iode = obj.attr("iode").cast<int>();
-            e.iodc = obj.attr("iodc").cast<int>();
+            Eph e(py_to_int(obj.attr("sat")));
+            e.iode = py_to_int(obj.attr("iode"));
+            e.iodc = py_to_int(obj.attr("iodc"));
             e.af0 = obj.attr("af0").cast<double>();
             e.af1 = obj.attr("af1").cast<double>();
             e.af2 = obj.attr("af2").cast<double>();
-            e.week = obj.attr("week").cast<int>();
+            e.week = py_to_int(obj.attr("week"));
             e.toc = py_time_to_cpp(obj.attr("toc"));
             e.toe = py_time_to_cpp(obj.attr("toe"));
             e.tot = py_time_to_cpp(obj.attr("tot"));
@@ -150,25 +154,25 @@ public:
             e.omg = obj.attr("omg").cast<double>();
             e.idot = obj.attr("idot").cast<double>();
             e.tgd = obj.attr("tgd").cast<double>();
-            e.sva = obj.attr("sva").cast<int>();
-            e.svh = obj.attr("svh").cast<int>();
+            e.sva = py_to_int(obj.attr("sva"));
+            e.svh = py_to_int(obj.attr("svh"));
             e.toes = obj.attr("toes").cast<double>();
-            e.mode = obj.attr("mode").cast<int>();
+            e.mode = py_to_int(obj.attr("mode"));
             nav.data.eph.push_back(std::move(e));
         }
 
         py::list gephs = py_nav.attr("geph").cast<py::list>();
         nav.data.geph.reserve(gephs.size());
         for (auto obj : gephs) {
-            Geph g(obj.attr("sat").cast<int>());
-            g.iode = obj.attr("iode").cast<int>();
-            g.frq = obj.attr("frq").cast<int>();
-            g.svh = obj.attr("svh").cast<int>();
-            g.sva = obj.attr("sva").cast<int>();
+            Geph g(py_to_int(obj.attr("sat")));
+            g.iode = py_to_int(obj.attr("iode"));
+            g.frq = py_to_int(obj.attr("frq"));
+            g.svh = py_to_int(obj.attr("svh"));
+            g.sva = py_to_int(obj.attr("sva"));
             g.taun = obj.attr("taun").cast<double>();
             g.gamn = obj.attr("gamn").cast<double>();
             g.dtaun = obj.attr("dtaun").cast<double>();
-            g.mode = obj.attr("mode").cast<int>();
+            g.mode = py_to_int(obj.attr("mode"));
             g.toe = py_time_to_cpp(obj.attr("toe"));
             g.tof = py_time_to_cpp(obj.attr("tof"));
             g.pos = obj.attr("pos").cast<Eigen::Vector3d>();
@@ -179,7 +183,7 @@ public:
 
         py::dict gch = py_nav.attr("glo_ch").cast<py::dict>();
         for (auto item : gch) {
-            nav.data.glo_ch[item.first.cast<int>()] = item.second.cast<int>();
+            nav.data.glo_ch[py_to_int(item.first)] = py_to_int(item.second);
         }
     }
 
