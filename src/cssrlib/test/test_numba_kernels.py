@@ -24,9 +24,8 @@ import cssrlib.core.mlambda as mlambda
 import cssrlib.core.orbit as orbit
 
 # module -> kernels that must stay JIT-compiled.
+# mlambda was migrated from Numba to the compiled C++20 cssrlib._cpp module.
 EXPECTED = {
-    mlambda: ("_round_to_int", "_signed_step", "_sr_boost", "_ldldecom",
-              "_reduction", "_msearch", "_estimILS"),
     gnssobs: ("_ddidx_core", "_tropmapf_dispatch_ppp", "_sdres_variance",
               "_sdres_core"),
 }
@@ -79,9 +78,25 @@ def test_total_kernel_count():
     """
     modules = set(EXPECTED) | set(MINIMUM_KERNELS)
     distinct = {id(obj) for m in modules for obj in _dispatchers(m).values()}
-    assert len(distinct) >= 25, (
+    assert len(distinct) >= 18, (
         f"only {len(distinct)} distinct Numba kernels across "
         f"{len(modules)} modules")
+
+
+def test_cpp_backend_exports():
+    """The C++20 pybind11 backend backs mlambda, RINEX obs, and RTK DD."""
+    from cssrlib import _cpp
+
+    for name in (
+        "ldldecom",
+        "reduction",
+        "sr_boost",
+        "estimILS",
+        "mlambda",
+        "CppRnxDec",
+        "CppRtkFrontend",
+    ):
+        assert hasattr(_cpp, name), f"cssrlib._cpp.{name} is missing"
 
 
 def test_lambda_error_is_catchable():

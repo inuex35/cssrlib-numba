@@ -3,6 +3,7 @@ module for RTK positioning
 
 """
 
+from cssrlib import _cpp
 from cssrlib.engine.gnssobs import gnssobs
 import numpy as np
 from copy import copy, deepcopy
@@ -101,6 +102,36 @@ class rtkpos(gnssobs):
 
         if self.base_nav is not self.nav:
             self.base_nav.tidecorr = uTideModel.NONE
+
+        self._cpp_fe = None
+        self._cpp_nav_sig = None
+
+    def _get_cpp_frontend(self):
+        """Lazily initialize and sync the C++20 RTK frontend."""
+        fe = self._cpp_fe
+        nav = self.nav
+        nav_sig = (len(nav.eph), len(nav.geph), len(nav.glo_ch))
+        if fe is None:
+            pos0 = np.asarray(nav.x[0:3], dtype=np.float64)
+            rb = np.asarray(nav.rb, dtype=np.float64)
+            fe = _cpp.CppRtkFrontend(int(nav.nf), pos0, rb)
+            fe.load_nav_from_py(nav)
+            self._cpp_fe = fe
+            self._cpp_nav_sig = nav_sig
+        elif self._cpp_nav_sig != nav_sig:
+            fe.load_nav_from_py(nav)
+            self._cpp_nav_sig = nav_sig
+        fe.sync_config(
+            float(nav.elmin),
+            float(nav.cnr_min),
+            float(nav.cnr_min_gpy),
+            float(nav.thresslip),
+            float(nav.maxtdiff),
+            bool(getattr(nav, 'sat_band_plan', False)),
+            np.asarray(nav.rb, dtype=np.float64),
+            [int(s) for s in getattr(nav, 'excl_sat', ())],
+        )
+        return fe
 
     @staticmethod
     def _mask_rejected_bands(obs, rcv, nf):
@@ -262,6 +293,60 @@ class rtkpos(gnssobs):
         """
         if len(obs.sat) == 0 or obsb is None or len(obsb.sat) == 0:
             return None
+
+        if (
+            self.base_nav is self.nav
+            and rs is None and vs is None and dts is None and svh is None
+            and rsb is None and vsb is None and dtsb is None and svhb is None
+        ):
+            pos_arr = (
+                np.asarray(self.nav.x[0:3], dtype=np.float64)
+                if pos_pred is None
+                else np.asarray(pos_pred, dtype=np.float64)
+            )
+            self.nav.x[0:3] = pos_arr
+            fe = self._get_cpp_frontend()
+            out = fe.prepare_dd(obs, obsb, pos_arr)
+            if out is None:
+                return None
+
+            sat = np.asarray(out['sat'], dtype=np.int32)
+            iu = np.asarray(out['iu'], dtype=np.int64)
+            ir = np.asarray(out['ir'], dtype=np.int64)
+            nsat = out['nsat']
+            self.nav.nsat[0] = nsat[0]
+            self.nav.nsat[1] = nsat[1]
+            self.nav.nsat[2] = nsat[2]
+            self.nav.sat = sat
+            self.nav.slip[:] = out['slip']
+            self.nav.rcv.edt[:] = out['rcv_edt']
+            self.base_rcv.edt[:] = out['base_edt']
+            self.nav.el[:] = out['rcv_el']
+            for k, v in out['glo_ch'].items():
+                self.nav.glo_ch[int(k)] = int(v)
+
+            obs_sd = copy(obs)
+            obs_sd.sat = sat
+            obs_sd.L = out['obs_sd_L']
+            obs_sd.P = out['obs_sd_P']
+            if out['obs_sd_S'].size:
+                obs_sd.S = out['obs_sd_S']
+            if out['obs_sd_D'].size:
+                obs_sd.D = out['obs_sd_D']
+            if out['obs_sd_lli'].size:
+                obs_sd.lli = out['obs_sd_lli']
+
+            return DDMeasurements({
+                'rs': out['rs'], 'vs': out['vs'],
+                'dts': out['dts'], 'svh': out['svh'],
+                'rsb': out['rsb'], 'vsb': out['vsb'],
+                'dtsb': out['dtsb'], 'svhb': out['svhb'],
+                'y': None, 'e': None, 'yu': None, 'eu': None, 'elu': None,
+                'iu': iu, 'ir': ir, 'sat': sat, 'el': out['el'],
+                'edt': np.asarray(out['edt'], dtype=bool),
+                'edtb': np.asarray(out['edtb'], dtype=bool),
+                'obs_sd': obs_sd, 'pos_pred': pos_arr,
+            })
 
         rs, vs, dts, svh, nsat, pos_pred = self._prepare_sat_states(
             obs, pos_pred=pos_pred, rs=rs, vs=vs, dts=dts, svh=svh)

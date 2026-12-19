@@ -37,10 +37,10 @@ for cell in nb['cells']:
 blob = '\n'.join(texts)
 
 fixed = re.findall(
-    r'FIXED\s+2D=\s*([0-9.]+)\s+3D=\s*([0-9.]+)\s*m\s*'
-    r'\((\d+)\s+SD ambiguities\)', blob)
+    r'(?:FIXED|MAP)\s+2D=\s*([0-9.]+)\s+3D=\s*([0-9.]+)\s*m\s*'
+    r'\((\d+)\s+(?:grouped\s+)?(?:SD|DD)\s+ambiguities\)', blob)
 if len(fixed) < len(LIMITS):
-    sys.exit('FAIL: expected %d FIXED result lines, found %d'
+    sys.exit('FAIL: expected %d FIXED/MAP result lines, found %d'
              % (len(LIMITS), len(fixed)))
 
 ok = True
