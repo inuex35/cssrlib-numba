@@ -13,7 +13,22 @@ from cssrlib.gnss import Nav, ReceiverState
 from cssrlib.estimation.config import rtk_config
 
 
-class DDMeasurements(dict):
+class CommonObservations(dict):
+    """Satellite states, aligned receiver rows and per-band QC masks."""
+
+    __slots__ = ()
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError as exc:
+            raise AttributeError(name) from exc
+
+    def __setattr__(self, name, value):
+        self[name] = value
+
+
+class DDMeasurements(CommonObservations):
     """Return value of :meth:`rtkpos.prepare_double_difference_measurements`.
 
     A plain ``dict`` (so existing ``result['rs']`` access, ``isinstance(...,
@@ -58,15 +73,6 @@ class DDMeasurements(dict):
     """
 
     __slots__ = ()
-
-    def __getattr__(self, name):
-        try:
-            return self[name]
-        except KeyError as exc:
-            raise AttributeError(name) from exc
-
-    def __setattr__(self, name, value):
-        self[name] = value
 
 
 class rtkpos(gnssobs):
@@ -257,6 +263,69 @@ class rtkpos(gnssobs):
         # Slip flags consumed: clear so the next qcedit starts clean.
         self.nav.slip[:] = 0
 
+    def prepare_common_observations(self, obs, obsb, pos_pred=None):
+        """Select common rover/base observations without computing differences.
+
+        Returns satellite states, aligned row indices, elevations, and per-band
+        QC masks. Raw observations are unchanged. The caller owns the
+        measurement model (including any receiver or satellite differencing).
+        """
+        if len(obs.sat) == 0 or obsb is None or len(obsb.sat) == 0:
+            return None
+        pos_arr = np.asarray(self.nav.x[:3] if pos_pred is None else pos_pred,
+                             dtype=np.float64)
+        self.nav.x[:3] = pos_arr
+        if self.base_nav is not self.nav:
+            rs, vs, dts, svh, nsat = satposs(obs, self.nav)
+            self.nav.nsat[0:2] = [len(obs.sat), nsat]
+            if nsat < 4:
+                return None
+            rsb, vsb, dtsb, svhb, _ = satposs(obsb, self.base_nav)
+            sat_r = self.qcedit(obsb, rsb, dtsb, svhb,
+                                 rr=self.base_nav.rb, rcv=self.base_rcv)
+            sat_u = self.qcedit(obs, rs, dts, svh, rcv=self.nav.rcv)
+            np.maximum(self.nav.rcv.slip, self.base_rcv.slip, out=self.nav.rcv.slip)
+            sat = np.intersect1d(sat_u, sat_r, True)
+            iu = np.intersect1d(obs.sat, sat, True, True)[1]
+            ir = np.intersect1d(obsb.sat, sat, True, True)[1]
+            self.nav.nsat[2] = len(sat)
+            if len(sat) < 4:
+                return None
+            self.nav.sat = sat
+            return CommonObservations(
+                rs=rs, vs=vs, dts=dts, svh=svh, rsb=rsb, vsb=vsb,
+                dtsb=dtsb, svhb=svhb, iu=iu, ir=ir, sat=sat,
+                el=self.nav.el[sat-1].copy(),
+                edt=self.nav.rcv.edt[sat-1, :self.nav.nf] > 0,
+                edtb=self.base_rcv.edt[sat-1, :self.nav.nf] > 0,
+                pos_pred=pos_arr)
+
+        out = self._get_cpp_frontend().prepare_common(obs, obsb, pos_arr)
+        if out is None:
+            return None
+        sat, iu, ir = self._record_common_frontend(out)
+        return CommonObservations(
+            rs=out['rs'], vs=out['vs'], dts=out['dts'], svh=out['svh'],
+            rsb=out['rsb'], vsb=out['vsb'], dtsb=out['dtsb'], svhb=out['svhb'],
+            iu=iu, ir=ir, sat=sat, el=out['el'],
+            edt=np.asarray(out['edt'], dtype=bool),
+            edtb=np.asarray(out['edtb'], dtype=bool), pos_pred=pos_arr)
+
+    def _record_common_frontend(self, out):
+        """Synchronize receiver bookkeeping shared by both frontend APIs."""
+        sat = np.asarray(out['sat'], dtype=np.int32)
+        iu = np.asarray(out['iu'], dtype=np.int64)
+        ir = np.asarray(out['ir'], dtype=np.int64)
+        self.nav.nsat[:] = out['nsat']
+        self.nav.sat = sat
+        self.nav.slip[:] = out['slip']
+        self.nav.rcv.edt[:] = out['rcv_edt']
+        self.base_rcv.edt[:] = out['base_edt']
+        self.nav.el[:] = out['rcv_el']
+        for k, v in out['glo_ch'].items():
+            self.nav.glo_ch[int(k)] = int(v)
+        return sat, iu, ir
+
     def prepare_double_difference_measurements(
         self, obs, obsb, pos_pred=None, cs=None, orb=None, bsx=None,
         rs=None, vs=None, dts=None, svh=None,
@@ -310,20 +379,7 @@ class rtkpos(gnssobs):
             if out is None:
                 return None
 
-            sat = np.asarray(out['sat'], dtype=np.int32)
-            iu = np.asarray(out['iu'], dtype=np.int64)
-            ir = np.asarray(out['ir'], dtype=np.int64)
-            nsat = out['nsat']
-            self.nav.nsat[0] = nsat[0]
-            self.nav.nsat[1] = nsat[1]
-            self.nav.nsat[2] = nsat[2]
-            self.nav.sat = sat
-            self.nav.slip[:] = out['slip']
-            self.nav.rcv.edt[:] = out['rcv_edt']
-            self.base_rcv.edt[:] = out['base_edt']
-            self.nav.el[:] = out['rcv_el']
-            for k, v in out['glo_ch'].items():
-                self.nav.glo_ch[int(k)] = int(v)
+            sat, iu, ir = self._record_common_frontend(out)
 
             obs_sd = copy(obs)
             obs_sd.sat = sat

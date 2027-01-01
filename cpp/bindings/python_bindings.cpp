@@ -187,7 +187,7 @@ public:
         }
     }
 
-    py::object prepare_dd(const py::object& py_obs, const py::object& py_obsb,
+    std::pair<Obs, Obs> parse_pair(const py::object& py_obs, const py::object& py_obsb,
                           const Eigen::Vector3d& pos_pred) {
         if (!has_sig_rov) {
             cached_sig_rov = parse_sig_tab(py_obs.attr("sig").cast<py::dict>());
@@ -202,35 +202,53 @@ public:
         Obs obsb = py_obs_to_cpp(py_obsb, cached_sig_base);
         nav.flt.x.head<3>() = pos_pred;
 
-        auto dd = rtk->prepare_double_difference_measurements(obs, obsb, &pos_pred);
-        if (!dd.has_value()) return py::none();
+        return {std::move(obs), std::move(obsb)};
+    }
 
+    py::dict common_result(const CommonObservations& common) {
         py::dict out;
-        out["rs"] = dd->rs;
-        out["vs"] = dd->vs;
-        out["dts"] = dd->dts;
-        out["svh"] = dd->svh;
-        out["rsb"] = dd->rsb;
-        out["vsb"] = dd->vsb;
-        out["dtsb"] = dd->dtsb;
-        out["svhb"] = dd->svhb;
-        out["iu"] = dd->iu;
-        out["ir"] = dd->ir;
-        out["sat"] = dd->sat;
-        out["el"] = dd->el;
-        out["edt"] = dd->edt;
-        out["edtb"] = dd->edtb;
-        out["obs_sd_L"] = dd->obs_sd.L;
-        out["obs_sd_P"] = dd->obs_sd.P;
-        out["obs_sd_S"] = dd->obs_sd.S;
-        out["obs_sd_D"] = dd->obs_sd.D;
-        out["obs_sd_lli"] = dd->obs_sd.lli;
+        out["rs"] = common.rs;
+        out["vs"] = common.vs;
+        out["dts"] = common.dts;
+        out["svh"] = common.svh;
+        out["rsb"] = common.rsb;
+        out["vsb"] = common.vsb;
+        out["dtsb"] = common.dtsb;
+        out["svhb"] = common.svhb;
+        out["iu"] = common.iu;
+        out["ir"] = common.ir;
+        out["sat"] = common.sat;
+        out["el"] = common.el;
+        out["edt"] = common.edt;
+        out["edtb"] = common.edtb;
         out["slip"] = nav.rcv.slip;
         out["rcv_edt"] = nav.rcv.edt;
         out["base_edt"] = rtk->base_rcv.edt;
         out["rcv_el"] = nav.rcv.el;
         out["nsat"] = std::vector<int>{nav.rcv.nsat[0], nav.rcv.nsat[1], nav.rcv.nsat[2]};
         out["glo_ch"] = nav.data.glo_ch;
+        return out;
+    }
+
+    py::object prepare_common(const py::object& py_obs, const py::object& py_obsb,
+                              const Eigen::Vector3d& pos_pred) {
+        auto [obs, obsb] = parse_pair(py_obs, py_obsb, pos_pred);
+        auto common = rtk->prepare_common_observations(obs, obsb, &pos_pred);
+        if (!common) return py::none();
+        return common_result(*common);
+    }
+
+    py::object prepare_dd(const py::object& py_obs, const py::object& py_obsb,
+                          const Eigen::Vector3d& pos_pred) {
+        auto [obs, obsb] = parse_pair(py_obs, py_obsb, pos_pred);
+        auto dd = rtk->prepare_double_difference_measurements(obs, obsb, &pos_pred);
+        if (!dd) return py::none();
+        py::dict out = common_result(*dd);
+        out["obs_sd_L"] = dd->obs_sd.L;
+        out["obs_sd_P"] = dd->obs_sd.P;
+        out["obs_sd_S"] = dd->obs_sd.S;
+        out["obs_sd_D"] = dd->obs_sd.D;
+        out["obs_sd_lli"] = dd->obs_sd.lli;
         return out;
     }
 
@@ -326,6 +344,7 @@ PYBIND11_MODULE(_cpp, m) {
              py::arg("nf"), py::arg("pos0"), py::arg("rb"))
         .def("sync_config", &CppRtkFrontend::sync_config)
         .def("load_nav_from_py", &CppRtkFrontend::load_nav_from_py)
+        .def("prepare_common", &CppRtkFrontend::prepare_common)
         .def("prepare_dd", &CppRtkFrontend::prepare_dd)
         .def("satposs", &CppRtkFrontend::satposs_py);
 
