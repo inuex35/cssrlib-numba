@@ -7,7 +7,7 @@ on:
 
 jobs:
   # Runs the OFFICIAL gtsam notebook (borglab/gtsam develop:
-  # python/gtsam/examples/RtkAndPppExample.ipynb) against the cssrlib code
+  # python/gtsam/examples/gnss/RtkAndPppExample.ipynb) against the cssrlib code
   # under test. GTSAM comes from the official gtsam-develop nightly on PyPI
   # (it carries the DoubleDifference and Undifferenced GNSS factors); only
   # cssrlib is swapped for the checked-out revision, so a red run means this
@@ -28,6 +28,9 @@ jobs:
           pip install jupyter nbconvert ipykernel
           python -c "import gtsam; assert hasattr(gtsam, 'DoubleDifferencePseudorangeFactor'), 'gtsam-develop nightly lacks the DD factors'"
 
+      - name: Install system dependencies (Eigen3 for C++ build)
+        run: sudo apt-get update && sudo apt-get install -y libeigen3-dev
+
       - name: Install cssrlib under test
         run: pip install -e .
 
@@ -35,8 +38,8 @@ jobs:
         run: |
           mkdir -p official
           cd official
-          curl -fsSL -O https://raw.githubusercontent.com/borglab/gtsam/develop/python/gtsam/examples/navigation/RtkAndPppExample.ipynb
-          curl -fsSL -O https://raw.githubusercontent.com/borglab/gtsam/develop/python/gtsam/examples/navigation/gnss_frontend.py
+          curl -fsSL -O https://raw.githubusercontent.com/borglab/gtsam/develop/python/gtsam/examples/gnss/RtkAndPppExample.ipynb
+          curl -fsSL -O https://raw.githubusercontent.com/borglab/gtsam/develop/python/gtsam/examples/gnss/gnss_frontend.py
 
       - name: Cache notebook GNSS data
         uses: actions/cache@v4
@@ -61,7 +64,7 @@ jobs:
           path: official/executed_official.ipynb
 
   # Runs the OFFICIAL gtsam Doppler notebook (borglab/gtsam develop:
-  # python/gtsam/examples/DopplerVelocityExample.ipynb).
+  # python/gtsam/examples/gnss/DopplerVelocityExample.ipynb).
   #
   # As shipped that notebook loads a prepared data/doppler_velocity_example.npz
   # and never imports cssrlib, so running it unchanged would test GTSAM and
@@ -87,6 +90,9 @@ jobs:
           pip install jupyter nbconvert ipykernel
           python -c "import gtsam; assert hasattr(gtsam, 'DopplerFactor'), 'gtsam-develop nightly lacks DopplerFactor'"
 
+      - name: Install system dependencies (Eigen3 for C++ build)
+        run: sudo apt-get update && sudo apt-get install -y libeigen3-dev
+
       - name: Install cssrlib under test
         run: pip install -e .
 
@@ -94,8 +100,8 @@ jobs:
         run: |
           mkdir -p doppler/data
           cd doppler
-          curl -fsSL -O https://raw.githubusercontent.com/borglab/gtsam/develop/python/gtsam/examples/navigation/DopplerVelocityExample.ipynb
-          curl -fsSL -O https://raw.githubusercontent.com/borglab/gtsam/develop/python/gtsam/examples/navigation/gnss_frontend.py
+          curl -fsSL -O https://raw.githubusercontent.com/borglab/gtsam/develop/python/gtsam/examples/gnss/DopplerVelocityExample.ipynb
+          curl -fsSL -O https://raw.githubusercontent.com/borglab/gtsam/develop/python/gtsam/examples/gnss/gnss_frontend.py
 
       - name: Cache the source RINEX
         uses: actions/cache@v4

@@ -62,32 +62,23 @@ def need(pattern, blob, what):
 def main(path):
     blob = notebook_text(path)
 
-    epochs = int(need(r"(\d+)\s+epochs at", blob, "the epoch count").group(1))
-    factors, states = need(r"(\d+)\s+Doppler factors,\s+(\d+)\s+states",
-                           blob, "the factor count").groups()
-    factors, states = int(factors), int(states)
+    factors, intervals = need(
+        r"(\d+)\s+observations across\s+(\d+)\s+intervals",
+        blob, "the observation and interval count").groups()
+    factors, intervals = int(factors), int(intervals)
 
-    bias = [float(v) for v in need(
-        r"bias\s+E/N/U\s*=\s*([-+0-9.]+)\s+([-+0-9.]+)\s+([-+0-9.]+)\s*m/s",
-        blob, "the velocity bias").groups()]
+    rms3d = float(need(
+        r"3D RMS speed\s+([0-9.]+)\s+m/s",
+        blob, "the 3D RMS speed").group(1))
 
-    hrms, rms3d, worst = (float(v) for v in need(
-        r"horizontal RMS\s+([0-9.]+)\s+m/s,\s+3D RMS\s+([0-9.]+)\s+m/s,"
-        r"\s+worst epoch\s+([0-9.]+)\s+m/s", blob, "the velocity RMS").groups())
-
-    resid, nobs = need(
-        r"range-rate residual:\s+RMS\s+([0-9.]+)\s+m/s over\s+(\d+)\s+obs",
-        blob, "the range-rate residual").groups()
-    resid, nobs = float(resid), int(nobs)
+    resid = float(need(
+        r"Range-rate RMS residual\s+([0-9.]+)\s+m/s",
+        blob, "the range-rate RMS residual").group(1))
 
     checks = [
-        ("epochs", epochs, MIN_EPOCHS, "min"),
-        ("Doppler factors", factors, MIN_FACTORS, "min"),
-        ("|bias| E", abs(bias[0]), MAX_ABS_BIAS, "max"),
-        ("|bias| N", abs(bias[1]), MAX_ABS_BIAS, "max"),
-        ("|bias| U", abs(bias[2]), MAX_ABS_BIAS, "max"),
-        ("horizontal RMS", hrms, MAX_HORIZONTAL_RMS, "max"),
-        ("3D RMS", rms3d, MAX_3D_RMS, "max"),
+        ("intervals", intervals, MIN_EPOCHS, "min"),
+        ("observations", factors, MIN_FACTORS, "min"),
+        ("3D RMS speed", rms3d, MAX_3D_RMS, "max"),
         ("range-rate residual RMS", resid, MAX_RESIDUAL_RMS, "max"),
     ]
 
@@ -97,12 +88,6 @@ def main(path):
         ok &= not bad
         print("%-24s %10.4f  (%s %g) ... %s"
               % (label, value, sense, limit, "FAIL" if bad else "OK"))
-
-    print("states=%d, observations=%d, worst epoch %.4f m/s"
-          % (states, nobs, worst))
-
-    if nobs != factors:
-        print("NOTE: %d observations against %d factors" % (nobs, factors))
 
     if not ok:
         sys.exit("FAIL: Doppler notebook metrics out of bounds")

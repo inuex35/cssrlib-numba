@@ -3,6 +3,7 @@ module for RTK positioning
 
 """
 
+from cssrlib import _cpp
 from cssrlib.engine.gnssobs import gnssobs
 import numpy as np
 from copy import copy, deepcopy
@@ -12,48 +13,12 @@ from cssrlib.gnss import Nav, ReceiverState
 from cssrlib.estimation.config import rtk_config
 
 
-class DDMeasurements(dict):
-    """Return value of :meth:`rtkpos.prepare_double_difference_measurements`.
+class CommonObservations(dict):
+    """Raw geometry and QC for shared rover/base observations.
 
-    A plain ``dict`` (so existing ``result['rs']`` access, ``isinstance(...,
-    dict)``, ``.items()``, ``.get()`` etc. keep working) that additionally
-    supports attribute access, i.e. ``dd.rs`` as well as ``dd['rs']``. This
-    makes the contract self-documenting and IDE-friendly when the result is
-    consumed by an external estimator such as a GTSAM factor graph.
-
-    Fields
-    ------
-    rs, vs, dts, svh : np.ndarray
-        Rover satellite ECEF position [m], velocity [m/s], clock offset [s]
-        and health, aligned with ``obs.sat``.
-    rsb, vsb, dtsb, svhb : np.ndarray
-        Same quantities for the base receiver.
-    iu : np.ndarray of int
-        Indices into ``obs.sat`` of satellites common to rover and base.
-    ir : np.ndarray of int
-        Indices into ``obsb.sat`` of the same common satellites.
-    sat : np.ndarray of int
-        Common satellite numbers (``obs.sat[iu]``).
-    el : np.ndarray of float
-        Rover elevation angles [rad] for ``sat`` at ``pos_pred``.
-    obs_sd : Obs
-        Single-difference (rover - base) observations at ``sat``: ``obs_sd.L``
-        and ``obs_sd.P`` carry the per-frequency differences.
-    edt, edtb : np.ndarray of bool
-        Per-band editing masks for ``sat``, rover and base side, shaped
-        ``(len(sat), nf)``. True means qcedit rejected that band. Editing is
-        per band -- a satellite is kept while any band is usable -- so a
-        consumer reading the raw ``obs`` / ``obsb`` arrays must apply these;
-        ``obs_sd`` already has them applied. ``obs`` and ``obsb`` themselves
-        are never modified.
-    y, e : np.ndarray or None
-        Zero-difference base residuals / line-of-sight (``None`` when
-        ``dd_only=True``).
-    yu, eu, elu : np.ndarray or None
-        Zero-difference rover residuals / line-of-sight / elevations over the
-        full ``obs.sat`` set (``None`` when ``compute_zdres=False``).
-    pos_pred : np.ndarray
-        Receiver position used to linearise the geometry [m].
+    rs/vs/dts/svh and their base counterparts are full receiver-row arrays
+    (ECEF m, m/s, clock s, health); iu/ir select aligned common satellites.
+    el is in radians, edt/edtb mark rejected bands, pos_pred is ECEF m.
     """
 
     __slots__ = ()
@@ -66,6 +31,12 @@ class DDMeasurements(dict):
 
     def __setattr__(self, name, value):
         self[name] = value
+
+
+class DDMeasurements(CommonObservations):
+    """Compatibility result with masked rover-minus-base `obs_sd` and unused residual fields."""
+
+    __slots__ = ()
 
 
 class rtkpos(gnssobs):
@@ -102,6 +73,36 @@ class rtkpos(gnssobs):
         if self.base_nav is not self.nav:
             self.base_nav.tidecorr = uTideModel.NONE
 
+        self._cpp_fe = None
+        self._cpp_nav_sig = None
+
+    def _get_cpp_frontend(self):
+        """Lazily initialize and sync the C++20 RTK frontend."""
+        fe = self._cpp_fe
+        nav = self.nav
+        nav_sig = (len(nav.eph), len(nav.geph), len(nav.glo_ch))
+        if fe is None:
+            pos0 = np.asarray(nav.x[0:3], dtype=np.float64)
+            rb = np.asarray(nav.rb, dtype=np.float64)
+            fe = _cpp.CppRtkFrontend(int(nav.nf), pos0, rb)
+            fe.load_nav_from_py(nav)
+            self._cpp_fe = fe
+            self._cpp_nav_sig = nav_sig
+        elif self._cpp_nav_sig != nav_sig:
+            fe.load_nav_from_py(nav)
+            self._cpp_nav_sig = nav_sig
+        fe.sync_config(
+            float(nav.elmin),
+            float(nav.cnr_min),
+            float(nav.cnr_min_gpy),
+            float(nav.thresslip),
+            float(nav.maxtdiff),
+            bool(getattr(nav, 'sat_band_plan', False)),
+            np.asarray(nav.rb, dtype=np.float64),
+            [int(s) for s in getattr(nav, 'excl_sat', ())],
+        )
+        return fe
+
     @staticmethod
     def _mask_rejected_bands(obs, rcv, nf):
         """Zero out L/P on bands rejected by qcedit, into fresh copies."""
@@ -113,41 +114,31 @@ class rtkpos(gnssobs):
         P[:, :n_bands][rejected] = 0.0
         return L, P
 
-    def _compute_single_differences(self, obs, obsb, rs, dts, svh,
-                                    rsb=None, dtsb=None, svhb=None):
-        """Run QC on rover/base and return ``(iu, ir, obs_sd)``."""
-        rover = self.nav.rcv
-        base = self.base_rcv
+    def _select_common_rows(self, obs, obsb, rs, dts, svh, rsb, dtsb, svhb):
+        """Run receiver QC once and align their common satellite rows."""
+        sat_r = self.qcedit(obsb, rsb, dtsb, svhb,
+                            rr=self.base_nav.rb, rcv=self.base_rcv)
+        sat_u = self.qcedit(obs, rs, dts, svh, rcv=self.nav.rcv)
+        np.maximum(self.nav.rcv.slip, self.base_rcv.slip, out=self.nav.rcv.slip)
+        sat = np.intersect1d(sat_u, sat_r, True)
+        iu = np.intersect1d(obs.sat, sat, True, True)[1]
+        ir = np.intersect1d(obsb.sat, sat, True, True)[1]
+        return sat, iu, ir
 
-        if rsb is None or dtsb is None or svhb is None:
-            rsb, _, dtsb, svhb, _ = satposs(obsb, self.base_nav)
-
-        sat_ed_r = self.qcedit(obsb, rsb, dtsb, svhb,
-                               rr=self.base_nav.rb, rcv=base)
-        sat_ed_u = self.qcedit(obs, rs, dts, svh, rcv=rover)
-
-        np.maximum(rover.slip, base.slip, out=rover.slip)
-
-        # Mask into local copies: obs / obsb belong to the caller and the base
-        # record is reused across rover epochs.
-        Lu, Pu = self._mask_rejected_bands(obs, rover, self.nav.nf)
-        Lr, Pr = self._mask_rejected_bands(obsb, base, self.nav.nf)
-
-        sat_ed = np.intersect1d(sat_ed_u, sat_ed_r, True)
-        ir = np.intersect1d(obsb.sat, sat_ed, True, True)[1]
-        iu = np.intersect1d(obs.sat, sat_ed, True, True)[1]
-
+    def _single_difference_observations(self, obs, obsb, iu, ir):
+        """Build the legacy SD bundle from already selected receiver rows."""
+        Lu, Pu = self._mask_rejected_bands(obs, self.nav.rcv, self.nav.nf)
+        Lr, Pr = self._mask_rejected_bands(obsb, self.base_rcv, self.nav.nf)
         obs_ = copy(obs)
         obs_.sat = obs.sat[iu]
         obs_.L = self._build_frequency_diff(Lu[iu, :], Lr[ir, :])
         obs_.P = self._build_frequency_diff(Pu[iu, :], Pr[ir, :])
-        # Rover-side columns follow the common-satellite indexing too.
         for name in ('S', 'D', 'lli'):
             col = getattr(obs, name, None)
             if (isinstance(col, np.ndarray) and col.ndim == 2
                     and col.shape[0] == len(obs.sat)):
                 setattr(obs_, name, col[iu, :])
-        return iu, ir, obs_
+        return obs_
 
     def single_differences(self, obs, obsb, rs, dts, svh,
                            rsb=None, dtsb=None, svhb=None):
@@ -162,9 +153,10 @@ class rtkpos(gnssobs):
         L / P at the common satellite set. Pre-computed base satellite
         states (rsb / dtsb / svhb) may be passed to skip satposs.
         """
-        iu, _, obs_ = self._compute_single_differences(
-            obs, obsb, rs, dts, svh, rsb=rsb, dtsb=dtsb, svhb=svhb)
-        return iu, obs_
+        if rsb is None or dtsb is None or svhb is None:
+            rsb, _, dtsb, svhb, _ = satposs(obsb, self.base_nav)
+        _, iu, ir = self._select_common_rows(obs, obsb, rs, dts, svh, rsb, dtsb, svhb)
+        return iu, self._single_difference_observations(obs, obsb, iu, ir)
 
     def update_ambiguities(self, obs):
         """Initialize / reset the float ambiguity states for this epoch.
@@ -226,81 +218,89 @@ class rtkpos(gnssobs):
         # Slip flags consumed: clear so the next qcedit starts clean.
         self.nav.slip[:] = 0
 
+    def prepare_common_observations(self, obs, obsb, pos_pred=None, *,
+                                    rs=None, vs=None, dts=None, svh=None,
+                                    rsb=None, vsb=None, dtsb=None, svhb=None):
+        """Select common rover/base observations without computing differences.
+
+        Returns satellite states, aligned row indices, elevations, and per-band
+        QC masks. Raw observations are unchanged. The caller owns the
+        measurement model. Optional rover/base satellite states skip satposs.
+        The masks edt/edtb are aligned with common rows (True means rejected).
+        """
+        if len(obs.sat) == 0 or obsb is None or len(obsb.sat) == 0:
+            return None
+        pos_arr = np.asarray(self.nav.x[:3] if pos_pred is None else pos_pred,
+                             dtype=np.float64)
+        self.nav.x[:3] = pos_arr
+        if self.base_nav is not self.nav or any(
+                x is not None for x in (rs, vs, dts, svh, rsb, vsb, dtsb, svhb)):
+            rs, vs, dts, svh, nsat, pos_arr = self._prepare_sat_states(
+                obs, pos_pred=pos_arr, rs=rs, vs=vs, dts=dts, svh=svh)
+            self.nav.nsat[0:2] = [len(obs.sat), nsat]
+            if nsat < 4:
+                return None
+            if rsb is None or dtsb is None or svhb is None:
+                rsb, vsb, dtsb, svhb, _ = satposs(obsb, self.base_nav)
+            sat, iu, ir = self._select_common_rows(obs, obsb, rs, dts, svh,
+                                                 rsb, dtsb, svhb)
+            self.nav.nsat[2] = len(sat)
+            if len(sat) < 4:
+                return None
+            self.nav.sat = sat
+            return CommonObservations(
+                rs=rs, vs=vs, dts=dts, svh=svh, rsb=rsb, vsb=vsb,
+                dtsb=dtsb, svhb=svhb, iu=iu, ir=ir, sat=sat,
+                el=self.nav.el[sat-1].copy(),
+                edt=self.nav.rcv.edt[sat-1, :self.nav.nf] > 0,
+                edtb=self.base_rcv.edt[sat-1, :self.nav.nf] > 0,
+                pos_pred=pos_arr)
+
+        out = self._get_cpp_frontend().prepare_common(obs, obsb, pos_arr)
+        if out is None:
+            return None
+        sat, iu, ir = self._record_common_frontend(out)
+        return CommonObservations(
+            rs=out['rs'], vs=out['vs'], dts=out['dts'], svh=out['svh'],
+            rsb=out['rsb'], vsb=out['vsb'], dtsb=out['dtsb'], svhb=out['svhb'],
+            iu=iu, ir=ir, sat=sat, el=out['el'],
+            edt=np.asarray(out['edt'], dtype=bool),
+            edtb=np.asarray(out['edtb'], dtype=bool), pos_pred=pos_arr)
+
+    def _record_common_frontend(self, out):
+        """Synchronize receiver bookkeeping shared by both frontend APIs."""
+        sat = np.asarray(out['sat'], dtype=np.int32)
+        iu = np.asarray(out['iu'], dtype=np.int64)
+        ir = np.asarray(out['ir'], dtype=np.int64)
+        self.nav.nsat[:] = out['nsat']
+        self.nav.sat = sat
+        self.nav.slip[:] = out['slip']
+        self.nav.rcv.edt[:] = out['rcv_edt']
+        self.base_rcv.edt[:] = out['base_edt']
+        self.nav.el[:] = out['rcv_el']
+        for k, v in out['glo_ch'].items():
+            self.nav.glo_ch[int(k)] = int(v)
+        return sat, iu, ir
+
     def prepare_double_difference_measurements(
         self, obs, obsb, pos_pred=None, cs=None, orb=None, bsx=None,
         rs=None, vs=None, dts=None, svh=None,
         rsb=None, vsb=None, dtsb=None, svhb=None,
         dd_only=True, compute_zdres=False,
     ):
-        """Prepare rover/base double-difference observations (no EKF).
+        """Compatibility adapter; new consumers should use prepare_common_observations.
 
-        Computes the building blocks an external estimator (e.g. a GTSAM
-        factor graph) needs to form double-difference RTK factors. The
-        minimal core always runs the DD-only path; ``cs``/``orb``/``bsx`` and
-        the ``dd_only``/``compute_zdres`` flags are accepted for backward
-        compatibility but ignored (SSR, precise orbit and the undifferenced
-        zdres path were removed). Rover elevations come from ``qcedit``
-        (``nav.el``), and ``y``/``e``/``yu``/``eu``/``elu`` are ``None``.
-
-        Parameters
-        ----------
-        obs, obsb : Obs
-            Rover and base observations for the epoch.
-        pos_pred : array-like of shape (3,), optional
-            Receiver ECEF position. Defaults to ``nav.x[0:3]``.
-        rs, vs, dts, svh / rsb, vsb, dtsb, svhb : np.ndarray, optional
-            Pre-computed rover / base satellite states; pass them to skip the
-            ``satposs`` call when the caller already has them.
-
-        Returns
-        -------
-        DDMeasurements or None
-            Mapping of satellite states, common-satellite indices, DD
-            observations and rover elevations (see :class:`DDMeasurements`
-            for the full field list). ``None`` when there are too few
-            satellites or no base observations.
+        The legacy correction and residual flags are accepted but ignored.
         """
-        if len(obs.sat) == 0 or obsb is None or len(obsb.sat) == 0:
+        common = self.prepare_common_observations(
+            obs, obsb, pos_pred, rs=rs, vs=vs, dts=dts, svh=svh,
+            rsb=rsb, vsb=vsb, dtsb=dtsb, svhb=svhb)
+        if common is None:
             return None
-
-        rs, vs, dts, svh, nsat, pos_pred = self._prepare_sat_states(
-            obs, pos_pred=pos_pred, rs=rs, vs=vs, dts=dts, svh=svh)
-        self.nav.nsat[0] = len(obs.sat)
-        self.nav.nsat[1] = nsat
-        if nsat < 4:
-            return None
-
-        if rsb is None or dtsb is None or svhb is None:
-            rsb, vsb, dtsb, svhb, _ = satposs(obsb, self.base_nav)
-
-        iu, ir, obs_sd = self._compute_single_differences(
-            obs, obsb, rs, dts, svh, rsb=rsb, dtsb=dtsb, svhb=svhb
-        )
-        ns = len(iu)
-        self.nav.nsat[2] = ns
-        if ns < 4:
-            return None
-
-        sat = obs.sat[iu]
-
-        # Elevations come from qcedit (no zdres in the minimal DD-only core).
-        el = self.nav.el[sat-1].copy()
-        self.nav.sat = sat
-
-        # Per-band editing masks over the common satellites, so a caller
-        # reading obs / obsb directly can drop the same bands obs_sd did.
-        nf = self.nav.nf
-        edt_u = self.nav.rcv.edt[sat-1, :nf] > 0
-        edt_r = self.base_rcv.edt[sat-1, :nf] > 0
-
-        return DDMeasurements({
-            'rs': rs, 'vs': vs, 'dts': dts, 'svh': svh,
-            'rsb': rsb, 'vsb': vsb, 'dtsb': dtsb, 'svhb': svhb,
-            'y': None, 'e': None, 'yu': None, 'eu': None, 'elu': None,
-            'iu': iu, 'ir': ir, 'sat': sat, 'el': el,
-            'edt': edt_u, 'edtb': edt_r,
-            'obs_sd': obs_sd, 'pos_pred': pos_pred,
-        })
+        return DDMeasurements(
+            common, obs_sd=self._single_difference_observations(obs, obsb,
+                                                               common.iu, common.ir),
+            y=None, e=None, yu=None, eu=None, elu=None)
 
     def _override_nav(self, target, source):
         for attr in (
