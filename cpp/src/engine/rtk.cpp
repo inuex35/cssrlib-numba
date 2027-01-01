@@ -78,8 +78,8 @@ Eigen::MatrixXd rtkpos::build_frequency_diff(
     return res;
 }
 
-std::tuple<std::vector<int>, std::vector<int>, Obs>
-rtkpos::compute_single_differences(const Obs& obs, const Obs& obsb,
+std::pair<std::vector<int>, std::vector<int>>
+rtkpos::select_common_satellites(const Obs& obs, const Obs& obsb,
                                    const Eigen::MatrixXd& rs,
                                    const Eigen::VectorXd& dts,
                                    const Eigen::VectorXi& svh,
@@ -90,9 +90,6 @@ rtkpos::compute_single_differences(const Obs& obs, const Obs& obsb,
     const auto sat_ed_u = qcedit(obs, rs, dts, svh, nullptr, &nav.rcv);
 
     nav.rcv.slip = nav.rcv.slip.cwiseMax(base_rcv.slip);
-
-    const auto [Lu, Pu] = mask_rejected_bands(obs, nav.rcv, nav.cfg.nf);
-    const auto [Lr, Pr] = mask_rejected_bands(obsb, base_rcv, nav.cfg.nf);
 
     std::unordered_set<int> set_r(sat_ed_r.begin(), sat_ed_r.end());
     std::vector<int> sat_ed;
@@ -111,8 +108,16 @@ rtkpos::compute_single_differences(const Obs& obs, const Obs& obsb,
         ir.push_back(r_map.at(s));
     }
 
+    return {iu, ir};
+}
+
+Obs rtkpos::build_single_differences(const Obs& obs, const Obs& obsb,
+    const std::vector<int>& iu, const std::vector<int>& ir) const {
+    const auto [Lu, Pu] = mask_rejected_bands(obs, nav.rcv, nav.cfg.nf);
+    const auto [Lr, Pr] = mask_rejected_bands(obsb, base_rcv, nav.cfg.nf);
     Obs obs_sd = obs;
-    obs_sd.sat = sat_ed;
+    obs_sd.sat.clear();
+    for (int i : iu) obs_sd.sat.push_back(obs.sat[i]);
     obs_sd.L = build_frequency_diff(gather_rows(Lu, iu), gather_rows(Lr, ir));
     obs_sd.P = build_frequency_diff(gather_rows(Pu, iu), gather_rows(Pr, ir));
     if (obs.S.rows() == static_cast<Eigen::Index>(obs.sat.size())) {
@@ -124,17 +129,16 @@ rtkpos::compute_single_differences(const Obs& obs, const Obs& obsb,
     if (obs.lli.rows() == static_cast<Eigen::Index>(obs.sat.size())) {
         obs_sd.lli = gather_rows_i(obs.lli, iu);
     }
-    return {iu, ir, obs_sd};
+    return obs_sd;
 }
 
 std::pair<std::vector<int>, Obs> rtkpos::single_differences(
     const Obs& obs, const Obs& obsb, const Eigen::MatrixXd& rs,
     const Eigen::VectorXd& dts, const Eigen::VectorXi& svh) {
     const auto spb = satposs(obsb, nav);
-    auto [iu, ir, obs_sd] = compute_single_differences(
+    auto [iu, ir] = select_common_satellites(
         obs, obsb, rs, dts, svh, spb.rs, spb.dts, spb.svh);
-    (void)ir;
-    return {iu, obs_sd};
+    return {iu, build_single_differences(obs, obsb, iu, ir)};
 }
 
 void rtkpos::update_ambiguities(const Obs& obs) {
@@ -187,7 +191,7 @@ void rtkpos::update_ambiguities(const Obs& obs) {
     nav.rcv.slip.setZero();
 }
 
-std::optional<DDMeasurements> rtkpos::prepare_double_difference_measurements(
+std::optional<CommonObservations> rtkpos::prepare_common_observations(
     const Obs& obs, const Obs& obsb, const Eigen::Vector3d* pos_pred) {
     if (obs.sat.empty() || obsb.sat.empty()) return std::nullopt;
 
@@ -197,13 +201,13 @@ std::optional<DDMeasurements> rtkpos::prepare_double_difference_measurements(
     if (sp.nsat < 4) return std::nullopt;
 
     const auto spb = satposs(obsb, nav);
-    auto [iu, ir, obs_sd] = compute_single_differences(
+    auto [iu, ir] = select_common_satellites(
         obs, obsb, sp.rs, sp.dts, sp.svh, spb.rs, spb.dts, spb.svh);
     const int ns = static_cast<int>(iu.size());
     nav.rcv.nsat[2] = ns;
     if (ns < 4) return std::nullopt;
 
-    DDMeasurements out;
+    CommonObservations out;
     out.rs = sp.rs;
     out.vs = sp.vs;
     out.dts = sp.dts;
@@ -214,8 +218,7 @@ std::optional<DDMeasurements> rtkpos::prepare_double_difference_measurements(
     out.svhb = spb.svh;
     out.iu = iu;
     out.ir = ir;
-    out.sat = obs_sd.sat;
-    out.obs_sd = std::move(obs_sd);
+    for (int i : iu) out.sat.push_back(obs.sat[i]);
     out.pos_pred = (pos_pred != nullptr) ? *pos_pred : Eigen::Vector3d(nav.flt.x.head<3>());
 
     const int nf = nav.cfg.nf;
@@ -231,6 +234,16 @@ std::optional<DDMeasurements> rtkpos::prepare_double_difference_measurements(
         }
     }
     nav.rcv.sat = out.sat;
+    return out;
+}
+
+std::optional<DDMeasurements> rtkpos::prepare_double_difference_measurements(
+    const Obs& obs, const Obs& obsb, const Eigen::Vector3d* pos_pred) {
+    auto common = prepare_common_observations(obs, obsb, pos_pred);
+    if (!common) return std::nullopt;
+    DDMeasurements out;
+    static_cast<CommonObservations&>(out) = std::move(*common);
+    out.obs_sd = build_single_differences(obs, obsb, out.iu, out.ir);
     return out;
 }
 
